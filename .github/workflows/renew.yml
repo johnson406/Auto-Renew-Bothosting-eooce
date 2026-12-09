@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '30 22 * * *' # 每天UTC 1点 (北京时间9点, 一般都会推迟),自行根据服务到期时间调整
   workflow_dispatch:
+    inputs:
+      use_proxy:
+        description: '是否使用代理 (默认开启, 定时运行始终开启)'
+        type: boolean
+        default: true
 
 jobs:
   Renew-bot:
@@ -28,6 +33,7 @@ jobs:
           seleniumbase install chromedriver
 
       - name: ⚙ 设置代理 (sing-box)
+        if: ${{ inputs.use_proxy == true || github.event_name == 'schedule' }}
         continue-on-error: true
         env:
           NODE_LINK: ${{ secrets.NODE_LINK }}
