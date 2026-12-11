@@ -490,20 +490,59 @@ def main():
                 send_telegram_message(format_notification("❌ 续期失败", error="Turnstile 验证未通过"))
                 return
 
-            # 点击续期按钮
-            print("⏳ 等待续期按钮可用并点击...")
-            time.sleep(5) 
+            # 点击续期按钮：弹窗里的确认按钮是在人机验证通过后才出现的，
+            # 必须按文字匹配点它。原来是点弹窗里第一个 btn-primary，
+            # 点错了也不会报错，这就是连着三次点了没续上的最可能原因
+            print("⏳ 等待续期按钮出现并点击...")
+            time.sleep(5)
 
             modal_button_clicked = False
             try:
-                selector = 'div[role="dialog"] button.btn-primary' 
-                sb.click(selector, timeout=8)
-                modal_button_clicked = True
-                print("✅ 已点击续期按钮")
+                dlg_buttons = js(sb, """
+                    var btns = document.querySelectorAll('div[role="dialog"] button');
+                    var out = [];
+                    for (var i = 0; i < btns.length; i++) {
+                        var r = btns[i].getBoundingClientRect();
+                        out.push((i+1) + '. text=' + JSON.stringify((btns[i].innerText||'').trim()) +
+                                 ' class=' + JSON.stringify(btns[i].className||'') +
+                                 ' disabled=' + !!btns[i].disabled +
+                                 ' visible=' + (r.width>0 && r.height>0));
+                    }
+                    return out.join(' | ');
+                """, "")
+                print(f"🔍 弹窗内按钮: {dlg_buttons}")
             except Exception as e:
-                print(f"续期按钮点击失败: {e}")
+                print(f"⚠️ 读取弹窗按钮失败: {e}")
+
+            # 优先按文字点确认续期按钮
+            for sel in ['div[role="dialog"] button:contains("续期")',
+                        'div[role="dialog"] button:contains("Renew")',
+                        'div[role="dialog"] button:contains("确认")',
+                        'div[role="dialog"] button:contains("Confirm")']:
+                try:
+                    if sb.is_element_visible(sel):
+                        sb.click(sel, timeout=8)
+                        modal_button_clicked = True
+                        print(f"✅ 已点击续期按钮 ({sel})")
+                        break
+                except Exception:
+                    pass
+            if not modal_button_clicked:
+                try:
+                    selector = 'div[role="dialog"] button.btn-primary'
+                    sb.click(selector, timeout=8)
+                    modal_button_clicked = True
+                    print("✅ 已点击续期按钮 (兜底: dialog 内第一个 btn-primary)")
+                except Exception as e:
+                    print(f"续期按钮点击失败: {e}")
 
             sb.sleep(5)
+            # 点完核对：续期弹窗是否已关闭（没关说明这次点击没提交上去）
+            try:
+                dlg_gone = js(sb, "return !document.querySelector('div[role=dialog]');", True)
+                print(f"🔍 点击后续期弹窗是否已关闭: {dlg_gone}")
+            except Exception as e:
+                print(f"⚠️ 检查弹窗状态失败: {e}")
             sb.refresh()
             print("⏳ 等待新的过期时间...")
             sb.wait_for_ready_state_complete()
