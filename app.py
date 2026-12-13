@@ -253,6 +253,119 @@ def click_turnstile(sb) -> bool:
         print(f"⚠️ click_captcha 出错: {e}")
     return False
 
+# ---------- 续期弹窗点击诊断 (2026-12-13 run #13: 点对了"续期 4 天"
+# 按钮但弹窗不关、到期不变, 且无任何报错行。以下三件套定位点击后
+# 到底发生了什么: 网络请求日志、弹窗文本、多种点击方式重试。) ----------
+def install_net_logger(sb):
+    js(sb, """
+        if (window.__renewNet) return 'already';
+        window.__renewNet = [];
+        var of = window.fetch;
+        window.fetch = function() {
+            var url = String((arguments[0] && arguments[0].url) || arguments[0] || '');
+            var method = (arguments[1] && arguments[1].method) || 'GET';
+            return of.apply(this, arguments).then(function(r) {
+                try {
+                    r.clone().text().then(function(t) {
+                        window.__renewNet.push(method + ' ' + url + ' -> ' + r.status +
+                            ' ' + String(t).slice(0, 300));
+                    });
+                } catch (e) {}
+                return r;
+            }).catch(function(e) {
+                window.__renewNet.push(method + ' ' + url + ' -> FETCH_ERROR ' + e);
+                throw e;
+            });
+        };
+        var oo = XMLHttpRequest.prototype.open;
+        var os_ = XMLHttpRequest.prototype.send;
+        XMLHttpRequest.prototype.open = function(m, u) {
+            this.__m = m; this.__u = u; return oo.apply(this, arguments);
+        };
+        XMLHttpRequest.prototype.send = function() {
+            var x = this;
+            x.addEventListener('loadend', function() {
+                window.__renewNet.push(x.__m + ' ' + x.__u + ' -> ' + x.status +
+                    ' ' + String(x.responseText || '').slice(0, 300));
+            });
+            return os_.apply(this, arguments);
+        };
+        return 'installed';
+    """, "")
+
+
+def dump_net_log(sb, tag):
+    entries = js(sb, "return (window.__renewNet || []).join('\\n');", "")
+    lines = [ln for ln in str(entries).splitlines() if ln.strip()]
+    # 只报可能与续期有关的请求, 避免刷屏; 没有就明说
+    interesting = [ln for ln in lines
+                   if re.search(r"renew|extend|billing|plan|subscription", ln, re.I)]
+    if interesting:
+        for ln in interesting[-10:]:
+            print(f"🌐 [{tag}] {ln[:400]}")
+    else:
+        print(f"🌐 [{tag}] 未捕获到续期相关请求 (共 {len(lines)} 条请求)")
+
+
+def dialog_state(sb, tag):
+    state = js(sb, """
+        var d = document.querySelector('div[role="dialog"]');
+        if (!d) return 'GONE';
+        return 'OPEN text=' + JSON.stringify((d.innerText || '').replace(/\\s+/g, ' ').slice(0, 400));
+    """, "UNKNOWN")
+    print(f"🔍 [{tag}] 弹窗状态: {state}")
+    return state == "GONE"
+
+
+def js_click_renew_button(sb):
+    return js(sb, """
+        var btns = document.querySelectorAll('div[role="dialog"] button');
+        for (var i = 0; i < btns.length; i++) {
+            var t = (btns[i].innerText || '').trim();
+            if ((t.indexOf('续期') >= 0 || /renew|confirm/i.test(t)) && !btns[i].disabled) {
+                btns[i].scrollIntoView({block: 'center'});
+                ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach(function(type) {
+                    btns[i].dispatchEvent(new MouseEvent(type, {bubbles: true, cancelable: true, view: window}));
+                });
+                btns[i].click();
+                return 'clicked: ' + t;
+            }
+        }
+        return 'not found';
+    """, "error")
+
+
+def coord_click_renew_button(sb):
+    coords = js(sb, """
+        var btns = document.querySelectorAll('div[role="dialog"] button');
+        for (var i = 0; i < btns.length; i++) {
+            var t = (btns[i].innerText || '').trim();
+            if ((t.indexOf('续期') >= 0 || /renew|confirm/i.test(t)) && !btns[i].disabled) {
+                btns[i].scrollIntoView({block: 'center'});
+                var r = btns[i].getBoundingClientRect();
+                return {cx: Math.round(r.x + r.width / 2), cy: Math.round(r.y + r.height / 2), text: t};
+            }
+        }
+        return null;
+    """, None)
+    if not coords:
+        print("⚠️ 坐标点击: 未找到续期按钮坐标")
+        return False
+    try:
+        wi = js(sb, "return '' + (window.screenX || 0) + '|' + (window.screenY || 0) + '|' +"
+                    " window.outerHeight + '|' + window.innerHeight;", "")
+        parts = str(wi).split("|")
+        sx, sy = int(parts[0] or 0), int(parts[1] or 0)
+        bar = int(parts[2] or 800) - int(parts[3] or 768)
+        ax, ay = int(coords["cx"]) + sx, int(coords["cy"]) + sy + bar
+        print(f"🖱️ 底层坐标点击续期按钮 '{coords.get('text')}' ({ax}, {ay})")
+        _xdotool_click(ax, ay)
+        return True
+    except Exception as e:
+        print(f"⚠️ 坐标点击失败: {e}")
+        return False
+
+
 def solve_turnstile(sb, timeout=90, tag="Turnstile", first_wait=8) -> bool:
     if turnstile_token(sb):
         return True
@@ -461,6 +574,7 @@ def main():
         if outer_renew_selector:
             print("🔄 点击外部续期按钮，等待验证窗口...")
             try:
+                install_net_logger(sb)
                 sb.sleep(2)
                 sb.click(outer_renew_selector)
                 sb.sleep(15)  # 等待模态框加载，可能因网络因素加载慢
@@ -537,6 +651,18 @@ def main():
                     print(f"续期按钮点击失败: {e}")
 
             sb.sleep(5)
+            # run #13: 上面的点击点对了按钮却没提交。弹窗还开着就换
+            # 点击方式重试, 每步都记录弹窗文本和网络请求定位原因。
+            if not dialog_state(sb, "sb.click 后"):
+                dump_net_log(sb, "sb.click 后")
+                print(f"🖱️ 改用 JS 事件点击: {js_click_renew_button(sb)}")
+                sb.sleep(5)
+                if not dialog_state(sb, "JS 点击后"):
+                    dump_net_log(sb, "JS 点击后")
+                    coord_click_renew_button(sb)
+                    sb.sleep(8)
+                    dialog_state(sb, "坐标点击后")
+                    dump_net_log(sb, "坐标点击后")
             # 点完核对：续期弹窗是否已关闭（没关说明这次点击没提交上去）
             try:
                 dlg_gone = js(sb, "return !document.querySelector('div[role=dialog]');", True)
